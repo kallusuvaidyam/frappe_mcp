@@ -51,6 +51,7 @@ class ServerConfig:
     port: int = 8000
     host: str = "0.0.0.0"
     log_file: str = "mcp_audit.log"
+    session_password: str = ""
 
 
 class Config:
@@ -110,6 +111,7 @@ class Config:
             port=int(srv.get("port", 8000)),
             host=srv.get("host", "0.0.0.0"),
             log_file=srv.get("log_file", "mcp_audit.log"),
+            session_password=srv.get("session_password", ""),
         )
 
     def get_bench(self, bench_id: str) -> BenchConfig:

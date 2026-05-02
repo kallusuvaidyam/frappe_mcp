@@ -7,6 +7,7 @@ Phase 2:  site_health_dashboard  (stub)
 
 import json
 import os
+import re
 import subprocess
 from typing import Optional
 
@@ -26,29 +27,33 @@ EXCLUDED_DIRS = {"assets", "apps"}
 EXCLUDED_FILES = {"common_site_config.json"}
 
 
+_SITE_NAME_RE = re.compile(r'^[a-zA-Z0-9][a-zA-Z0-9_\-]*(\.[a-zA-Z0-9][a-zA-Z0-9_\-]*)+$')
+
+_EXCLUDE_SITE_DIRS = {"assets", "apps"}
+
+
 def _discover_sites(bc: BenchConfig) -> list[str]:
-    """Discover sites via bench command (works for Docker-based benches)."""
+    """
+    Discover sites from the bench's sites/ directory on the host filesystem.
+    This works even when the Docker container is stopped.
+    """
+    sites_dir = os.path.join(bc.path, "sites")
+    if not os.path.isdir(sites_dir):
+        return []
+
+    sites = []
     try:
-        result = subprocess.run(
-            _build_bench_cmd(bc, ["--site", "all", "list-apps"]),
-            capture_output=True,
-            text=True,
-            timeout=20,
-            shell=False,
-        )
-        # Parse site names from output
-        sites = []
-        for line in result.stdout.splitlines():
-            stripped = line.strip()
-            if stripped and not stripped.startswith("=") and "." in stripped:
-                # Site names have dots e.g. test.localhost
-                candidate = stripped.rstrip(":")
-                if "." in candidate and " " not in candidate:
-                    if candidate not in sites:
-                        sites.append(candidate)
-        return sites if sites else ["test.localhost"]
+        for entry in sorted(os.listdir(sites_dir)):
+            if entry in _EXCLUDE_SITE_DIRS:
+                continue
+            if not _SITE_NAME_RE.match(entry):
+                continue
+            # Confirm it's a real site — must have site_config.json
+            if os.path.isfile(os.path.join(sites_dir, entry, "site_config.json")):
+                sites.append(entry)
     except Exception:
-        return ["test.localhost"]
+        pass
+    return sites
 
 def _read_site_config(bench_path: str, site: str) -> dict:
     """Read site_config.json and return safe subset."""

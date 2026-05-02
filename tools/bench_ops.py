@@ -372,17 +372,164 @@ def bench_start(bench_id: str, _ip: str = "unknown") -> dict:
 
 
 # ---------------------------------------------------------------------------
-# PHASE 2 STUBS
+# TOOL — bench_migrate
 # ---------------------------------------------------------------------------
 
-def bench_migrate(bench_id: str, site: str, force: bool = False) -> dict:
-    """[Phase 2] Run bench migrate for a site."""
-    raise NotImplementedError("bench_migrate is not yet implemented (Phase 2).")
+def bench_migrate(
+    bench_id: str,
+    site: str,
+    force: bool = False,
+    _ip: str = "unknown",
+) -> dict:
+    """
+    Run database migrations for a Frappe site (bench --site {site} migrate).
+    Use after installing/updating apps. Can take 1-5 minutes on large sites.
+
+    Args:
+        bench_id: Bench containing the site
+        site:     Site name, e.g. 'test.localhost'
+        force:    Pass --force to skip confirmation prompts
+    """
+    err = validate_bench_id(bench_id)
+    if err:
+        audit_log("bench_migrate", _ip, False, {"bench_id": bench_id, "reason": "invalid_bench_id"})
+        return {"success": False, **err, "executed_at": now_iso()}
+
+    docker_err = ensure_bench_running(bench_id)
+    if docker_err:
+        audit_log("bench_migrate", _ip, False, {"bench_id": bench_id, "reason": "docker_not_running"})
+        return {"success": False, **docker_err, "executed_at": now_iso()}
+
+    cfg = get_config()
+    bc = cfg.get_bench(bench_id)
+
+    subargs = ["--site", site, "migrate"]
+    if force:
+        subargs.append("--force")
+    cmd = _build_bench_cmd(bc, subargs)
+
+    try:
+        result = subprocess.run(
+            cmd,
+            cwd=bc.path,
+            capture_output=True,
+            text=True,
+            timeout=300,  # migrations on large sites can take several minutes
+            shell=False,
+        )
+        success = result.returncode == 0
+        audit_log(
+            "bench_migrate", _ip, success,
+            {"bench_id": bench_id, "site": site, "force": force, "returncode": result.returncode},
+        )
+        return {
+            "success": success,
+            "bench_id": bench_id,
+            "site": site,
+            "force": force,
+            "output": result.stdout.strip() or None,
+            "error": result.stderr.strip() if not success else None,
+            "return_code": result.returncode,
+            "executed_at": now_iso(),
+        }
+    except subprocess.TimeoutExpired:
+        audit_log("bench_migrate", _ip, False, {"bench_id": bench_id, "reason": "timeout"})
+        return {
+            "success": False,
+            "bench_id": bench_id,
+            "site": site,
+            "error": "Migration timed out after 5 minutes. Site may still be migrating in background.",
+            "hint": f"Check logs: bench --site {site} doctor",
+            "executed_at": now_iso(),
+        }
+    except Exception as e:
+        audit_log("bench_migrate", _ip, False, {"bench_id": bench_id, "reason": str(type(e).__name__)})
+        return {"success": False, "bench_id": bench_id, "site": site, "error": str(e), "executed_at": now_iso()}
 
 
-def bench_backup(bench_id: str, site: str, with_files: bool = False) -> dict:
-    """[Phase 2] Create a backup of a site (database + optionally files)."""
-    raise NotImplementedError("bench_backup is not yet implemented (Phase 2).")
+# ---------------------------------------------------------------------------
+# TOOL — bench_backup
+# ---------------------------------------------------------------------------
+
+def bench_backup(
+    bench_id: str,
+    site: str,
+    with_files: bool = False,
+    _ip: str = "unknown",
+) -> dict:
+    """
+    Create a database backup of a Frappe site (bench --site {site} backup).
+
+    Args:
+        bench_id:   Bench containing the site
+        site:       Site name, e.g. 'test.localhost'
+        with_files: Also backup public/private files (larger, slower)
+    """
+    err = validate_bench_id(bench_id)
+    if err:
+        audit_log("bench_backup", _ip, False, {"bench_id": bench_id, "reason": "invalid_bench_id"})
+        return {"success": False, **err, "executed_at": now_iso()}
+
+    docker_err = ensure_bench_running(bench_id)
+    if docker_err:
+        audit_log("bench_backup", _ip, False, {"bench_id": bench_id, "reason": "docker_not_running"})
+        return {"success": False, **docker_err, "executed_at": now_iso()}
+
+    cfg = get_config()
+    bc = cfg.get_bench(bench_id)
+
+    subargs = ["--site", site, "backup"]
+    if with_files:
+        subargs.append("--with-files")
+    cmd = _build_bench_cmd(bc, subargs)
+
+    try:
+        result = subprocess.run(
+            cmd,
+            cwd=bc.path,
+            capture_output=True,
+            text=True,
+            timeout=180,
+            shell=False,
+        )
+        success = result.returncode == 0
+
+        # Try to extract backup file path from output
+        backup_file = None
+        for line in (result.stdout + result.stderr).splitlines():
+            if "backup" in line.lower() and (".sql" in line or ".gz" in line):
+                parts = line.split()
+                for p in parts:
+                    if ".sql" in p or ".gz" in p:
+                        backup_file = p.strip()
+                        break
+
+        audit_log(
+            "bench_backup", _ip, success,
+            {"bench_id": bench_id, "site": site, "with_files": with_files},
+        )
+        return {
+            "success": success,
+            "bench_id": bench_id,
+            "site": site,
+            "with_files": with_files,
+            "backup_file": backup_file,
+            "output": result.stdout.strip() or None,
+            "error": result.stderr.strip() if not success else None,
+            "executed_at": now_iso(),
+        }
+    except subprocess.TimeoutExpired:
+        audit_log("bench_backup", _ip, False, {"bench_id": bench_id, "reason": "timeout"})
+        return {
+            "success": False,
+            "bench_id": bench_id,
+            "site": site,
+            "error": "Backup timed out after 3 minutes.",
+            "executed_at": now_iso(),
+        }
+    except Exception as e:
+        audit_log("bench_backup", _ip, False, {"bench_id": bench_id, "reason": str(type(e).__name__)})
+        return {"success": False, "bench_id": bench_id, "site": site, "error": str(e), "executed_at": now_iso()}
 
 
 def bench_new_site(bench_id: str, site_name: str, install_apps: Optional[list] = None) -> dict:

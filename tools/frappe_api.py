@@ -7,6 +7,7 @@ Phase 2:  frappe_console_session  (stub — multi-turn console)
 
 import json
 import re
+import time
 from typing import Any, Literal, Optional
 
 import requests as http_requests
@@ -15,7 +16,7 @@ from requests.exceptions import ConnectionError, Timeout, RequestException
 from config import get_config
 from logger import audit_log, now_iso
 from security import validate_bench_id, validate_site
-from tools.bench_ops import ensure_bench_running
+from tools.bench_ops import ensure_bench_running, bench_start
 
 
 # ---------------------------------------------------------------------------
@@ -209,15 +210,53 @@ def frappe_api(
         }
 
     except ConnectionError:
-        audit_log("frappe_api", _ip, False, {"site": site, "reason": "connection_error"})
+        # Frappe site not running — auto-start bench and retry once
+        audit_log("frappe_api", _ip, False, {"site": site, "reason": "connection_error_auto_retrying"})
+        start_result = bench_start(bench_id, _ip=_ip)
+        if start_result.get("success"):
+            time.sleep(30)  # bench ko fully ready hone do
+            try:
+                resp = http_requests.request(
+                    method=method,
+                    url=url,
+                    headers=headers,
+                    params=request_params if method == "GET" else None,
+                    json=request_body if method != "GET" else None,
+                    timeout=30,
+                )
+                try:
+                    data = resp.json()
+                except Exception:
+                    data = {"raw": resp.text[:2000]}
+                success = resp.status_code < 400
+                audit_log("frappe_api", _ip, success,
+                          {"bench_id": bench_id, "site": site, "method": method,
+                           "status_code": resp.status_code, "note": "auto_retried_after_bench_start"})
+                return {
+                    "success": success,
+                    "site": site,
+                    "bench_id": bench_id,
+                    "endpoint": endpoint,
+                    "method": method,
+                    "status_code": resp.status_code,
+                    "data": data if success else None,
+                    "error": None if success else f"HTTP {resp.status_code}",
+                    "note": "Bench band tha — auto-start karke retry kiya.",
+                    "executed_at": now_iso(),
+                }
+            except ConnectionError:
+                pass  # still not up — fall through to error below
+
         return {
             "success": False,
             "site": site,
             "endpoint": endpoint,
             "error": (
-                f"Cannot connect to '{site}' on port {port}. "
-                "Is the Frappe server running? Try: bench start"
+                f"'{site}' se connect nahi ho pa raha (port {port}). "
+                "bench start bhi try kiya lekin site abhi ready nahi. "
+                "Kuch seconds baad dobara try karo."
             ),
+            "bench_start_attempted": start_result.get("success", False),
             "executed_at": now_iso(),
         }
     except Timeout:
