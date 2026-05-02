@@ -1,0 +1,413 @@
+"""
+tools/frappe_api.py — Authenticated REST API calls to Frappe sites.
+
+Phase 1:  frappe_api     (fully implemented)
+Phase 2:  frappe_console_session  (stub — multi-turn console)
+"""
+
+import json
+import re
+from typing import Any, Literal, Optional
+
+import requests as http_requests
+from requests.exceptions import ConnectionError, Timeout, RequestException
+
+from config import get_config
+from logger import audit_log, now_iso
+from security import validate_bench_id, validate_site
+from tools.bench_ops import ensure_bench_running
+
+
+# ---------------------------------------------------------------------------
+# TOOL 3 — frappe_api
+# ---------------------------------------------------------------------------
+
+def frappe_api(
+    bench_id: str,
+    site: str,
+    endpoint: str,
+    method: Literal["GET", "POST", "PUT", "DELETE"] = "GET",
+    params: Optional[dict] = None,
+    filters: Optional[list] = None,
+    fields: Optional[list] = None,
+    limit: int = 20,
+    _ip: str = "unknown",
+) -> dict:
+    """
+    Make an authenticated REST API call to any Frappe site.
+
+    Args:
+        bench_id:  Must match config.benches[].id
+        site:      Site name, e.g. 'site1.localhost'
+        endpoint:  e.g. '/api/resource/NGO' or '/api/method/frappe.client.get_list'
+        method:    HTTP verb (default: GET)
+        params:    Query params (GET) or body (POST/PUT)
+        filters:   Frappe filter format [[fieldname, op, value], ...]
+        fields:    Fields to fetch, e.g. ['name', 'status']
+        limit:     Page length (default 20, max 100)
+        _ip:       Caller IP for audit logging.
+    """
+    # --- Validation ---
+    err = validate_bench_id(bench_id)
+    if err:
+        audit_log("frappe_api", _ip, False, {"bench_id": bench_id, "reason": "invalid_bench_id"})
+        return {"success": False, **err, "executed_at": now_iso()}
+
+    # Ensure Docker container is running before making API calls
+    docker_err = ensure_bench_running(bench_id)
+    if docker_err:
+        audit_log("frappe_api", _ip, False, {"bench_id": bench_id, "reason": "docker_not_running"})
+        return {"success": False, **docker_err, "executed_at": now_iso()}
+
+    # --- DELETE confirmation check ---
+    if method == "DELETE":
+        confirmed = (params or {}).get("confirmed")
+        if not confirmed:
+            return {
+                "success": False,
+                "site": site,
+                "endpoint": endpoint,
+                "method": "DELETE",
+                "error": (
+                    "DELETE operation blocked — confirmation required. "
+                    "Agar sachme delete karna hai to params me "
+                    "'confirmed: true' pass karo."
+                ),
+                "hint": (
+                    "Claude se kaho: 'Haan confirmed delete karo' "
+                    "tab Claude dobara call karega confirmed=true ke saath."
+                ),
+                "blocked": True,
+                "executed_at": now_iso(),
+            }
+        
+    # --- Destructive method warning ---
+    _write_warning = None
+    if method in ("POST", "PUT"):
+        _write_warning = (
+            f"{method} operation — ye data modify karega. "
+            "Double check karo before proceeding."
+        )
+
+    err = validate_site(site)
+    if err:
+        audit_log("frappe_api", _ip, False, {"site": site, "reason": "invalid_site"})
+        return {"success": False, **err, "executed_at": now_iso()}
+
+    if not endpoint or not isinstance(endpoint, str):
+        return {"success": False, "error": "endpoint is required.", "executed_at": now_iso()}
+
+    # Enforce safe limit
+    limit = min(int(limit), 100)
+
+    cfg = get_config()
+    creds = cfg.get_site_credentials(site)
+    if not creds:
+        audit_log("frappe_api", _ip, False, {"site": site, "reason": "no_credentials"})
+        return {
+            "success": False,
+            "site": site,
+            "error": (
+                f"No credentials configured for site '{site}'. "
+                f"Add api_key/api_secret for '{site}' in config.json → site_credentials."
+            ),
+            "hint": "Frappe site → Settings → API Access → Generate Keys",
+            "executed_at": now_iso(),
+        }
+
+    # --- Build URL ---
+    port = creds.port
+    base_url = f"http://localhost:{port}"
+    url = base_url + endpoint
+
+    headers = {
+        "Authorization": f"token {creds.api_key}:{creds.api_secret}",
+        "Host": site,
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+
+    # --- Build request kwargs ---
+    request_params: dict[str, Any] = {}
+    request_body: Optional[dict] = None
+
+    if method == "GET":
+        request_params.update(params or {})
+        if filters:
+            request_params["filters"] = json.dumps(filters)
+        if fields:
+            request_params["fields"] = json.dumps(fields)
+        request_params["limit_page_length"] = limit
+    else:
+        body = dict(params or {})
+        if filters:
+            body["filters"] = filters
+        if fields:
+            body["fields"] = fields
+        request_body = body
+
+    # --- Execute ---
+    try:
+        resp = http_requests.request(
+            method=method,
+            url=url,
+            headers=headers,
+            params=request_params if method == "GET" else None,
+            json=request_body if method != "GET" else None,
+            timeout=30,
+        )
+
+        # Parse response body
+        try:
+            data = resp.json()
+        except Exception:
+            data = {"raw": resp.text[:2000]}
+
+        success = resp.status_code < 400
+
+        # Extract total count if present
+        total_count = None
+        if isinstance(data, dict):
+            total_count = data.get("total_count") or (
+                len(data.get("data", [])) if isinstance(data.get("data"), list) else None
+            )
+
+        audit_log(
+            "frappe_api", _ip, success,
+            {"bench_id": bench_id, "site": site, "method": method, "status_code": resp.status_code},
+        )
+
+        error_msg = None
+        if not success:
+            if resp.status_code == 401:
+                error_msg = (
+                    "Authentication failed (401). "
+                    "Check api_key/api_secret in config.json → site_credentials."
+                )
+            elif resp.status_code == 403:
+                error_msg = "Permission denied (403). The API user may not have access to this resource."
+            elif resp.status_code == 404:
+                error_msg = f"Endpoint not found (404): {endpoint}"
+            elif resp.status_code == 500:
+                exc = data.get("exception") or data.get("message") if isinstance(data, dict) else None
+                error_msg = f"Server error (500). {('Frappe exception: ' + exc) if exc else ''}"
+            else:
+                error_msg = f"HTTP {resp.status_code}: {resp.reason}"
+
+        return {
+            "success": success,
+            "site": site,
+            "bench_id": bench_id,
+            "endpoint": endpoint,
+            "method": method,
+            "status_code": resp.status_code,
+            "data": data if success else None,
+            "total_count": total_count,
+            "error": error_msg,
+            "executed_at": now_iso(),
+            "warning": _write_warning if not success else None,
+        }
+
+    except ConnectionError:
+        audit_log("frappe_api", _ip, False, {"site": site, "reason": "connection_error"})
+        return {
+            "success": False,
+            "site": site,
+            "endpoint": endpoint,
+            "error": (
+                f"Cannot connect to '{site}' on port {port}. "
+                "Is the Frappe server running? Try: bench start"
+            ),
+            "executed_at": now_iso(),
+        }
+    except Timeout:
+        audit_log("frappe_api", _ip, False, {"site": site, "reason": "timeout"})
+        return {
+            "success": False,
+            "site": site,
+            "endpoint": endpoint,
+            "error": "Request timed out after 30 seconds.",
+            "executed_at": now_iso(),
+        }
+    except RequestException as e:
+        audit_log("frappe_api", _ip, False, {"site": site, "reason": "request_exception"})
+        return {
+            "success": False,
+            "site": site,
+            "endpoint": endpoint,
+            "error": f"Request failed: {e}",
+            "executed_at": now_iso(),
+        }
+    except Exception as e:
+        audit_log("frappe_api", _ip, False, {"site": site, "reason": str(type(e).__name__)})
+        return {
+            "success": False,
+            "error": f"Unexpected error: {e}",
+            "executed_at": now_iso(),
+        }
+
+
+# ---------------------------------------------------------------------------
+# PHASE 2 STUB
+# ---------------------------------------------------------------------------
+
+def frappe_console_session(bench_id: str, site: str) -> dict:
+    """[Phase 2] Multi-turn interactive Frappe console session via bench console."""
+    raise NotImplementedError("frappe_console_session is not yet implemented (Phase 2).")
+
+
+# ---------------------------------------------------------------------------
+# TOOL: create_doctype
+# ---------------------------------------------------------------------------
+
+DOCTYPE_TYPES = {
+    "regular": "Normal DocType — stores its own records",
+    "single":  "Single DocType — only one record exists (e.g. Settings)",
+    "child":   "Child Table — embedded inside another DocType",
+    "virtual": "Virtual DocType — not stored in database",
+}
+
+# Common Frappe field types for Claude's reference
+FIELD_TYPES = [
+    "Data", "Int", "Float", "Currency", "Percent",
+    "Date", "Datetime", "Time",
+    "Text", "Long Text", "Small Text", "Text Editor", "Markdown Editor",
+    "Link", "Dynamic Link", "Table", "Table MultiSelect",
+    "Select", "Check", "Rating",
+    "Attach", "Attach Image",
+    "Section Break", "Column Break", "Tab Break",
+    "HTML", "Heading",
+]
+
+
+def _auto_fieldname(label: str) -> str:
+    """Convert a label like 'Customer Name' → 'customer_name'."""
+    fn = label.lower().strip()
+    fn = re.sub(r"[^a-z0-9]+", "_", fn)
+    return fn.strip("_") or "field"
+
+
+def _process_fields(raw_fields: list) -> list:
+    """
+    Normalize user-supplied field list.
+    Auto-fills fieldname from label if missing; defaults reqd to 0.
+    """
+    processed = []
+    for f in raw_fields:
+        field = dict(f)
+        if not field.get("fieldname") and field.get("label"):
+            field["fieldname"] = _auto_fieldname(field["label"])
+        field.setdefault("reqd", 0)
+        processed.append(field)
+    return processed
+
+
+def create_doctype_guided(
+    bench_id: str,
+    site: str,
+    name: str,
+    doctype_type: str,
+    module: str,
+    fields: Optional[list] = None,
+    confirmed: bool = False,
+    _ip: str = "unknown",
+) -> dict:
+    """
+    Create a Frappe DocType in two steps:
+      1. Call with confirmed=False  → shows a full preview (name, type, module, fields).
+      2. Call with confirmed=True   → actually creates the DocType with all fields.
+
+    Args:
+        bench_id:     Bench ID from config
+        site:         Site name, e.g. 'site1.localhost'
+        name:         DocType name, e.g. 'Project Budget'
+        doctype_type: regular | single | child | virtual
+        module:       Module name, e.g. 'Accounts', 'HR', 'Custom'
+        fields:       List of field dicts. Each field needs at minimum:
+                        {"label": "Customer Name", "fieldtype": "Data"}
+                      Optional per field: fieldname (auto-generated), reqd (0/1),
+                        options (for Link — target DocType name).
+                      Supported fieldtypes: Data, Int, Float, Currency, Date,
+                        Datetime, Link, Select, Check, Text, Long Text, Attach, etc.
+        confirmed:    False = preview only; True = create
+    """
+    # Validate type
+    if doctype_type.lower() not in DOCTYPE_TYPES:
+        return {
+            "success": False,
+            "error": f"Invalid doctype_type '{doctype_type}'.",
+            "valid_types": DOCTYPE_TYPES,
+        }
+
+    processed_fields = _process_fields(fields or [])
+
+    # Step 1 — Preview (confirmed=False)
+    if not confirmed:
+        return {
+            "success": False,
+            "step": "confirmation_required",
+            "preview": {
+                "name": name,
+                "type": doctype_type,
+                "type_description": DOCTYPE_TYPES[doctype_type.lower()],
+                "module": module,
+                "site": site,
+                "bench": bench_id,
+                "fields_count": len(processed_fields),
+                "fields": [
+                    {
+                        "fieldname": f.get("fieldname"),
+                        "label": f.get("label"),
+                        "fieldtype": f.get("fieldtype"),
+                        "reqd": f.get("reqd", 0),
+                        **({"options": f["options"]} if f.get("options") else {}),
+                    }
+                    for f in processed_fields
+                ] if processed_fields else "No fields — DocType will be created empty.",
+            },
+            "action": "Sab sahi lage toh confirmed=True ke saath call karo.",
+        }
+
+    # Step 2 — Create
+    err = validate_bench_id(bench_id)
+    if err:
+        return {"success": False, **err, "executed_at": now_iso()}
+
+    is_single  = 1 if doctype_type.lower() == "single"  else 0
+    is_child   = 1 if doctype_type.lower() == "child"   else 0
+    is_virtual = 1 if doctype_type.lower() == "virtual" else 0
+
+    payload = {
+        "doctype": "DocType",
+        "name": name,
+        "module": module,
+        "issingle": is_single,
+        "istable": is_child,
+        "isvirtual": is_virtual,
+        "fields": processed_fields,
+        "permissions": [
+            {"role": "System Manager", "read": 1, "write": 1, "create": 1, "delete": 1}
+        ],
+    }
+
+    result = frappe_api(
+        bench_id=bench_id,
+        site=site,
+        endpoint="/api/resource/DocType",
+        method="POST",
+        params=payload,
+        _ip=_ip,
+    )
+
+    if result.get("success"):
+        return {
+            "success": True,
+            "message": f"DocType '{name}' created successfully with {len(processed_fields)} field(s).",
+            "site": site,
+            "doctype_name": name,
+            "module": module,
+            "type": doctype_type,
+            "fields_created": [f.get("fieldname") for f in processed_fields],
+            "executed_at": now_iso(),
+        }
+    return result

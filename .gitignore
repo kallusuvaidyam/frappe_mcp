@@ -1,0 +1,16 @@
+config.json
+mcp_audit.log
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+.env
+.venv
+venv/
+*.egg-info/
+dist/
+build/
+.DS_Store
+*.log
+!config.example.json

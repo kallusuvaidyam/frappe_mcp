@@ -1,0 +1,400 @@
+"""
+tools/bench_ops.py — Bench-level operations.
+
+Phase 1:  bench_restart  (fully implemented)
+Phase 2:  stubs scaffolded — raise NotImplementedError
+"""
+
+import shlex
+import subprocess
+import time
+from typing import Literal, Optional
+
+from config import get_config
+from logger import audit_log, now_iso
+from security import validate_bench_id, validate_bench_command
+
+
+# ---------------------------------------------------------------------------
+# Docker helpers
+# ---------------------------------------------------------------------------
+
+def _extract_docker_container(bench_cmd: str) -> Optional[str]:
+    """
+    Parse container name from a 'docker exec ... CONTAINER bench' command string.
+    Returns None if bench_cmd is not a docker exec command.
+    """
+    parts = bench_cmd.split()
+    if not parts or parts[0] != "docker":
+        return None
+    try:
+        exec_idx = parts.index("exec")
+    except ValueError:
+        return None
+
+    flags_with_value = {"-w", "--workdir", "-u", "--user", "-e", "--env", "--entrypoint"}
+    i = exec_idx + 1
+    while i < len(parts):
+        p = parts[i]
+        if p.startswith("-"):
+            i += 2 if p in flags_with_value else 1
+        else:
+            return p  # first non-flag token after 'exec' is the container name
+    return None
+
+
+def ensure_bench_running(bench_id: str) -> Optional[dict]:
+    """
+    If the bench uses Docker, check whether the container is running.
+    Start it automatically if it is stopped.
+    Returns an error dict on failure, None if everything is OK.
+    """
+    try:
+        cfg = get_config()
+        bc = cfg.get_bench(bench_id)
+    except Exception:
+        return None  # invalid bench_id — let the caller handle it
+
+    container = _extract_docker_container(bc.bench_cmd)
+    if not container:
+        return None  # not a Docker-based bench
+
+    try:
+        check = subprocess.run(
+            ["docker", "inspect", "--format", "{{.State.Running}}", container],
+            capture_output=True, text=True, timeout=10,
+        )
+        if check.returncode != 0:
+            return {
+                "error": (
+                    f"Docker container '{container}' nahi mila. "
+                    "Docker environment shuru karo pehle."
+                ),
+                "hint": "docker-compose up -d chalao ya Docker Desktop open karo.",
+            }
+
+        if check.stdout.strip() == "true":
+            return None  # already running
+
+        # Container exists but is stopped — start it
+        start = subprocess.run(
+            ["docker", "start", container],
+            capture_output=True, text=True, timeout=30,
+        )
+        if start.returncode != 0:
+            return {
+                "error": (
+                    f"Container '{container}' start nahi ho saka: "
+                    f"{start.stderr.strip()}"
+                ),
+                "hint": f"Manually try: docker start {container}",
+            }
+
+        time.sleep(3)  # container ko ready hone do
+        return None
+
+    except subprocess.TimeoutExpired:
+        return {"error": f"Docker container '{container}' check karne mein timeout."}
+    except FileNotFoundError:
+        return None  # docker not installed — skip silently
+    except Exception:
+        return None  # unexpected error — skip silently
+
+
+# ---------------------------------------------------------------------------
+# Command builder
+# ---------------------------------------------------------------------------
+
+def _build_bench_cmd(bc, subargs: list) -> list:
+    """
+    Build the final subprocess command for a bench operation.
+
+    If bc.node_version is set and bench_cmd uses 'docker exec', wraps the
+    bench call inside bash -c so nvm can activate the required Node version
+    before bench runs.  Without node_version it just does bench_cmd.split() + subargs.
+
+    Example output (node_version="24"):
+      docker exec -w /path container bash -c
+        "export NVM_DIR=... && . nvm.sh && nvm use 24 && bench restart"
+    """
+    if not bc.node_version:
+        return bc.bench_cmd.split() + subargs
+
+    # Docker + nvm path: replace trailing "bench" with bash -c wrapper
+    container = _extract_docker_container(bc.bench_cmd)
+    if not container:
+        return bc.bench_cmd.split() + subargs  # non-Docker bench — fall back
+
+    # Everything before the final "bench" token
+    parts = bc.bench_cmd.split()
+    base_parts = parts[:-1]  # drop "bench"; keep ["docker","exec","-w",path,container]
+
+    sub_cmd = shlex.join(["bench"] + subargs)  # properly quoted bench subcommand
+    nvm_cmd = (
+        'export NVM_DIR="$HOME/.nvm" && '
+        '[ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh" && '
+        f'nvm use {bc.node_version} > /dev/null 2>&1 && '
+        f'{sub_cmd}'
+    )
+    return base_parts + ["bash", "-c", nvm_cmd]
+
+
+# ---------------------------------------------------------------------------
+# TOOL 1 — bench_restart
+# ---------------------------------------------------------------------------
+
+def bench_restart(
+    bench_id: str,
+    target: Literal["all", "web", "worker", "scheduler"] = "all",
+    _ip: str = "unknown",
+) -> dict:
+    """
+    Restart supervisor/bench services for a given bench.
+
+    Args:
+        bench_id: Must match a key in config.benches[].id
+        target:   'all' | 'web' | 'worker' | 'scheduler'  (default: 'all')
+        _ip:      Caller IP for audit logging (injected by MCP layer).
+    """
+    # --- Validation ---
+    err = validate_bench_id(bench_id)
+    if err:
+        audit_log("bench_restart", _ip, False, {"bench_id": bench_id, "reason": "invalid_bench_id"})
+        return {"success": False, **err, "executed_at": now_iso()}
+
+    valid_targets = {"all", "web", "worker", "scheduler"}
+    if target not in valid_targets:
+        audit_log("bench_restart", _ip, False, {"bench_id": bench_id, "reason": "invalid_target"})
+        return {
+            "success": False,
+            "error": f"Invalid target '{target}'. Must be one of: {sorted(valid_targets)}",
+            "executed_at": now_iso(),
+        }
+
+    # Ensure Docker container is running before issuing bench commands
+    docker_err = ensure_bench_running(bench_id)
+    if docker_err:
+        audit_log("bench_restart", _ip, False, {"bench_id": bench_id, "reason": "docker_not_running"})
+        return {"success": False, **docker_err, "executed_at": now_iso()}
+
+    cfg = get_config()
+    bc = cfg.get_bench(bench_id)
+
+    # Build command — nvm-aware if node_version is configured
+    subargs = ["restart"] if target == "all" else ["restart", target]
+    cmd = _build_bench_cmd(bc, subargs)
+
+    # Security: check blocked commands
+    block_err = validate_bench_command(cmd)
+    if block_err:
+        audit_log("bench_restart", _ip, False, {"bench_id": bench_id, "reason": "blocked_command"})
+        return {"success": False, **block_err, "executed_at": now_iso()}
+
+    # --- Execute ---
+    try:
+        result = subprocess.run(
+            cmd,
+            cwd=bc.path,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            shell=False,
+        )
+        success = result.returncode == 0
+        audit_log(
+            "bench_restart", _ip, success,
+            {"bench_id": bench_id, "target": target, "returncode": result.returncode},
+        )
+        return {
+            "success": success,
+            "bench_id": bench_id,
+            "bench_label": bc.label,
+            "target": target,
+            "output": result.stdout.strip() or None,
+            "error": result.stderr.strip() if not success else None,
+            "return_code": result.returncode,
+            "executed_at": now_iso(),
+        }
+    except subprocess.TimeoutExpired:
+        audit_log("bench_restart", _ip, False, {"bench_id": bench_id, "reason": "timeout"})
+        return {
+            "success": False,
+            "bench_id": bench_id,
+            "bench_label": bc.label,
+            "target": target,
+            "error": "Command timed out after 60 seconds. The bench may be unresponsive.",
+            "hint": f"Try running manually: cd {bc.path} && {bc.bench_cmd} restart",
+            "executed_at": now_iso(),
+        }
+    except FileNotFoundError:
+        audit_log("bench_restart", _ip, False, {"bench_id": bench_id, "reason": "bench_cmd_not_found"})
+        return {
+            "success": False,
+            "bench_id": bench_id,
+            "bench_label": bc.label,
+            "target": target,
+            "error": f"bench command not found: '{bc.bench_cmd}'",
+            "hint": (
+                "Check config.json → benches[].bench_cmd. "
+                "Use the full path e.g. /home/user/frappe-bench/env/bin/bench"
+            ),
+            "executed_at": now_iso(),
+        }
+    except Exception as e:
+        audit_log("bench_restart", _ip, False, {"bench_id": bench_id, "reason": str(type(e).__name__)})
+        return {
+            "success": False,
+            "bench_id": bench_id,
+            "error": f"Unexpected error: {e}",
+            "executed_at": now_iso(),
+        }
+
+
+# ---------------------------------------------------------------------------
+# TOOL 2 — bench_start
+# ---------------------------------------------------------------------------
+
+def bench_start(bench_id: str, _ip: str = "unknown") -> dict:
+    """
+    Start the Frappe bench server (bench start) in background inside Docker.
+
+    Runs 'bench start' detached so the call returns immediately.
+    The bench takes 15-30 seconds to be fully ready after this.
+
+    Args:
+        bench_id: Bench to start (must be a Docker-based bench in config)
+    """
+    err = validate_bench_id(bench_id)
+    if err:
+        audit_log("bench_start", _ip, False, {"bench_id": bench_id, "reason": "invalid_bench_id"})
+        return {"success": False, **err, "executed_at": now_iso()}
+
+    # Ensure container is running first
+    docker_err = ensure_bench_running(bench_id)
+    if docker_err:
+        audit_log("bench_start", _ip, False, {"bench_id": bench_id, "reason": "docker_not_running"})
+        return {"success": False, **docker_err, "executed_at": now_iso()}
+
+    cfg = get_config()
+    bc = cfg.get_bench(bench_id)
+
+    container = _extract_docker_container(bc.bench_cmd)
+    if not container:
+        return {
+            "success": False,
+            "error": "bench_start only works for Docker-based benches.",
+            "executed_at": now_iso(),
+        }
+
+    # Extract the working directory from bench_cmd (-w flag)
+    parts = bc.bench_cmd.split()
+    workdir = None
+    try:
+        w_idx = parts.index("-w")
+        workdir = parts[w_idx + 1]
+    except (ValueError, IndexError):
+        pass
+
+    # nvm setup if node_version is configured
+    nvm_part = ""
+    if bc.node_version:
+        nvm_part = (
+            'export NVM_DIR="$HOME/.nvm" && '
+            '[ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh" && '
+            f'nvm use {bc.node_version} > /dev/null 2>&1 && '
+        )
+
+    log_file = f"/tmp/{bench_id}-start.log"
+
+    # Use nohup + & so bench start runs in background after bash exits.
+    # bash -l (login shell) sources the full profile so PATH includes bench.
+    # We do NOT use 'docker exec -d' because it silently swallows startup errors.
+    start_cmd = f'{nvm_part}nohup bench start > {log_file} 2>&1 &'
+
+    # Build docker exec args — include -w if we have a workdir
+    exec_args = ["docker", "exec"]
+    if workdir:
+        exec_args += ["-w", workdir]
+    exec_args += [container, "bash", "-l", "-c", start_cmd]
+
+    try:
+        result = subprocess.run(
+            exec_args,
+            capture_output=True,
+            text=True,
+            timeout=20,  # bash returns immediately after backgrounding nohup
+        )
+
+        if result.returncode == 0:
+            audit_log("bench_start", _ip, True, {"bench_id": bench_id})
+            return {
+                "success": True,
+                "bench_id": bench_id,
+                "bench_label": bc.label,
+                "message": "bench start background mein chal raha hai.",
+                "note": "Server ready hone mein 20-40 seconds lag sakte hain.",
+                "log_file": f"docker exec {container} cat {log_file}",
+                "executed_at": now_iso(),
+            }
+        else:
+            err_msg = result.stderr.strip() or result.stdout.strip() or "Unknown error"
+            audit_log("bench_start", _ip, False, {"bench_id": bench_id, "error": err_msg})
+            return {
+                "success": False,
+                "bench_id": bench_id,
+                "error": err_msg,
+                "hint": f"Manually try: docker exec -w {workdir} {container} bench start",
+                "executed_at": now_iso(),
+            }
+
+    except subprocess.TimeoutExpired:
+        audit_log("bench_start", _ip, False, {"bench_id": bench_id, "reason": "timeout"})
+        return {
+            "success": False,
+            "bench_id": bench_id,
+            "error": "docker exec timed out after 20s.",
+            "executed_at": now_iso(),
+        }
+    except FileNotFoundError:
+        return {
+            "success": False,
+            "error": "docker command not found on host.",
+            "executed_at": now_iso(),
+        }
+    except Exception as e:
+        audit_log("bench_start", _ip, False, {"bench_id": bench_id, "reason": str(type(e).__name__)})
+        return {
+            "success": False,
+            "bench_id": bench_id,
+            "error": f"Unexpected error: {e}",
+            "executed_at": now_iso(),
+        }
+
+
+# ---------------------------------------------------------------------------
+# PHASE 2 STUBS
+# ---------------------------------------------------------------------------
+
+def bench_migrate(bench_id: str, site: str, force: bool = False) -> dict:
+    """[Phase 2] Run bench migrate for a site."""
+    raise NotImplementedError("bench_migrate is not yet implemented (Phase 2).")
+
+
+def bench_backup(bench_id: str, site: str, with_files: bool = False) -> dict:
+    """[Phase 2] Create a backup of a site (database + optionally files)."""
+    raise NotImplementedError("bench_backup is not yet implemented (Phase 2).")
+
+
+def bench_new_site(bench_id: str, site_name: str, install_apps: Optional[list] = None) -> dict:
+    """[Phase 2] Create a new Frappe site on a bench."""
+    raise NotImplementedError("bench_new_site is not yet implemented (Phase 2).")
+
+
+def bench_install_app(bench_id: str, site: str, app_name: str) -> dict:
+    """[Phase 2] Install an app on a site."""
+    raise NotImplementedError("bench_install_app is not yet implemented (Phase 2).")
+
+
+def bench_update(bench_id: str, apps: Optional[list] = None) -> dict:
+    """[Phase 2] Pull latest code and run patches for apps in a bench."""
+    raise NotImplementedError("bench_update is not yet implemented (Phase 2).")

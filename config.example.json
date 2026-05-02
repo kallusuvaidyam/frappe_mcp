@@ -1,0 +1,46 @@
+{
+  "benches": [
+    {
+      "id": "bench1",
+      "label": "Main Dev Bench",
+      "path": "/home/user/frappe-bench",
+      "bench_cmd": "/home/user/frappe-bench/env/bin/bench"
+    },
+    {
+      "id": "bench2",
+      "label": "Client Bench",
+      "path": "/home/user/frappe-bench-2",
+      "bench_cmd": "bench"
+    }
+  ],
+  "site_credentials": {
+    "site1.localhost": {
+      "api_key": "your_api_key_here",
+      "api_secret": "your_api_secret_here",
+      "port": 8001
+    },
+    "site2.localhost": {
+      "api_key": "your_api_key_here",
+      "api_secret": "your_api_secret_here",
+      "port": 8002
+    }
+  },
+  "security": {
+    "blocked_commands": ["drop-site", "drop-database", "destroy", "drop"],
+    "blocked_expressions": [
+      "DROP", "TRUNCATE", "os.system", "subprocess",
+      "__import__", "open(", "shutil.rmtree", "rm -"
+    ],
+    "warn_before_execute": [
+      "frappe.db.set_value", "frappe.delete_doc",
+      "frappe.submit", "frappe.db.commit"
+    ],
+    "max_log_lines": 200,
+    "rate_limit_per_minute": 30
+  },
+  "server": {
+    "port": 8000,
+    "host": "0.0.0.0",
+    "log_file": "mcp_audit.log"
+  }
+}
