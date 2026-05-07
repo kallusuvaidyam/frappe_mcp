@@ -4,21 +4,21 @@ Manage your local Frappe benches and sites directly from Claude.ai (web + mobile
 Uses [FastMCP](https://github.com/jlowin/fastmcp) over HTTP with an Ngrok static tunnel.
 
 ```
-📱 Claude.ai  →  🌐 Ngrok (permanent URL)  →  🖥️ MCP Server (localhost:8000)  →  🔧 Frappe Benches
+📱 Claude.ai  →  🌐 Ngrok (permanent URL)  →  🖥️ MCP Server (localhost:8080)  →  🔧 Frappe Benches
 ```
 
 ---
 
 ## Tools Available
 
-| Tool | Category | What it does |
-|------|----------|--------------|
-| `bench_restart` | Bench Ops | Restart supervisor/bench services |
-| `list_sites` | Site Management | List benches, sites, apps, status |
-| `frappe_api` | DocType Data | Authenticated REST API calls |
-| `bench_execute` | Console | Run Python in Frappe context |
-| `get_logs` | Logs | Fetch and filter site/bench log files |
-| `get_config_overview` | Config | Show configured benches (no secrets exposed) |
+| Tool                  | Category        | What it does                                 |
+| --------------------- | --------------- | -------------------------------------------- |
+| `bench_restart`       | Bench Ops       | Restart supervisor/bench services            |
+| `list_sites`          | Site Management | List benches, sites, apps, status            |
+| `frappe_api`          | DocType Data    | Authenticated REST API calls                 |
+| `bench_execute`       | Console         | Run Python in Frappe context                 |
+| `get_logs`            | Logs            | Fetch and filter site/bench log files        |
+| `get_config_overview` | Config          | Show configured benches (no secrets exposed) |
 
 ---
 
@@ -86,7 +86,7 @@ For each site you want to access via `frappe_api` or `bench_execute`:
 ## Step 4: Start the MCP Server
 
 ```bash
-python main.py
+python3 main.py
 ```
 
 You should see:
@@ -107,11 +107,13 @@ You should see:
 ### Install ngrok
 
 **macOS (Homebrew):**
+
 ```bash
 brew install ngrok/ngrok/ngrok
 ```
 
 **Linux:**
+
 ```bash
 curl -sSL https://ngrok-agent.s3.amazonaws.com/ngrok.asc | sudo tee /etc/apt/trusted.gpg.d/ngrok.asc >/dev/null
 echo "deb https://ngrok-agent.s3.amazonaws.com buster main" | sudo tee /etc/apt/sources.list.d/ngrok.list
@@ -131,12 +133,13 @@ Get your token from: https://dashboard.ngrok.com/get-started/your-authtoken
 ### Start tunnel with your free static domain
 
 ```bash
-ngrok http 8000 --domain=yourname.ngrok-free.app
+ngrok http 8080 --url=yourname.ngrok-free.app
 ```
 
 > **Get a free static domain:** ngrok Dashboard → Cloud Edge → Domains → New Domain
 
 Your permanent MCP URL becomes:
+
 ```
 https://yourname.ngrok-free.app/mcp
 ```

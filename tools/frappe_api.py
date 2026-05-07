@@ -52,13 +52,13 @@ def frappe_api(
     err = validate_bench_id(bench_id)
     if err:
         audit_log("frappe_api", _ip, False, {"bench_id": bench_id, "reason": "invalid_bench_id"})
-        return {"success": False, **err, "executed_at": now_iso()}
+        return {"success": False, **err}
 
     # Ensure Docker container is running before making API calls
     docker_err = ensure_bench_running(bench_id)
     if docker_err:
         audit_log("frappe_api", _ip, False, {"bench_id": bench_id, "reason": "docker_not_running"})
-        return {"success": False, **docker_err, "executed_at": now_iso()}
+        return {"success": False, **docker_err}
 
     # --- DELETE confirmation check ---
     if method == "DELETE":
@@ -79,7 +79,6 @@ def frappe_api(
                     "tab Claude dobara call karega confirmed=true ke saath."
                 ),
                 "blocked": True,
-                "executed_at": now_iso(),
             }
         
     # --- Destructive method warning ---
@@ -93,13 +92,24 @@ def frappe_api(
     err = validate_site(site)
     if err:
         audit_log("frappe_api", _ip, False, {"site": site, "reason": "invalid_site"})
-        return {"success": False, **err, "executed_at": now_iso()}
+        return {"success": False, **err}
 
     if not endpoint or not isinstance(endpoint, str):
-        return {"success": False, "error": "endpoint is required.", "executed_at": now_iso()}
+        audit_log("frappe_api", _ip, False, {"site": site, "reason": "invalid_endpoint"})
+        return {
+            "success": False,
+            "site": site,
+            "bench_id": bench_id,
+            "endpoint": endpoint,
+            "error": "Invalid endpoint. Provide a non-empty endpoint string.",
+        }
 
     # Enforce safe limit
-    limit = min(int(limit), 100)
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        limit = 20
+    limit = max(1, min(limit, 100))
 
     cfg = get_config()
     creds = cfg.get_site_credentials(site)
@@ -113,12 +123,13 @@ def frappe_api(
                 f"Add api_key/api_secret for '{site}' in config.json → site_credentials."
             ),
             "hint": "Frappe site → Settings → API Access → Generate Keys",
-            "executed_at": now_iso(),
         }
 
     # --- Build URL ---
     port = creds.port
     base_url = f"http://localhost:{port}"
+    if not endpoint.startswith("/"):
+        endpoint = "/" + endpoint
     url = base_url + endpoint
 
     headers = {
@@ -195,7 +206,7 @@ def frappe_api(
             else:
                 error_msg = f"HTTP {resp.status_code}: {resp.reason}"
 
-        return {
+        result = {
             "success": success,
             "site": site,
             "bench_id": bench_id,
@@ -205,9 +216,9 @@ def frappe_api(
             "data": data if success else None,
             "total_count": total_count,
             "error": error_msg,
-            "executed_at": now_iso(),
             "warning": _write_warning if not success else None,
         }
+        return {k: v for k, v in result.items() if v is not None}
 
     except ConnectionError:
         # Frappe site not running — auto-start bench and retry once
@@ -242,7 +253,6 @@ def frappe_api(
                     "data": data if success else None,
                     "error": None if success else f"HTTP {resp.status_code}",
                     "note": "Bench band tha — auto-start karke retry kiya.",
-                    "executed_at": now_iso(),
                 }
             except ConnectionError:
                 pass  # still not up — fall through to error below
@@ -257,7 +267,6 @@ def frappe_api(
                 "Kuch seconds baad dobara try karo."
             ),
             "bench_start_attempted": start_result.get("success", False),
-            "executed_at": now_iso(),
         }
     except Timeout:
         audit_log("frappe_api", _ip, False, {"site": site, "reason": "timeout"})
@@ -266,7 +275,6 @@ def frappe_api(
             "site": site,
             "endpoint": endpoint,
             "error": "Request timed out after 30 seconds.",
-            "executed_at": now_iso(),
         }
     except RequestException as e:
         audit_log("frappe_api", _ip, False, {"site": site, "reason": "request_exception"})
@@ -275,14 +283,12 @@ def frappe_api(
             "site": site,
             "endpoint": endpoint,
             "error": f"Request failed: {e}",
-            "executed_at": now_iso(),
         }
     except Exception as e:
         audit_log("frappe_api", _ip, False, {"site": site, "reason": str(type(e).__name__)})
         return {
             "success": False,
             "error": f"Unexpected error: {e}",
-            "executed_at": now_iso(),
         }
 
 
@@ -410,7 +416,12 @@ def create_doctype_guided(
     # Step 2 — Create
     err = validate_bench_id(bench_id)
     if err:
-        return {"success": False, **err, "executed_at": now_iso()}
+        return {
+            "success": False,
+            "error": err,
+            "bench_id": bench_id,
+            "site": site,
+        }
 
     is_single  = 1 if doctype_type.lower() == "single"  else 0
     is_child   = 1 if doctype_type.lower() == "child"   else 0
@@ -447,6 +458,5 @@ def create_doctype_guided(
             "module": module,
             "type": doctype_type,
             "fields_created": [f.get("fieldname") for f in processed_fields],
-            "executed_at": now_iso(),
         }
     return result

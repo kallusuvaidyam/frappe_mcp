@@ -129,30 +129,39 @@ def get_logs(
     err = validate_bench_id(bench_id)
     if err:
         audit_log("get_logs", _ip, False, {"bench_id": bench_id, "reason": "invalid_bench_id"})
-        return {"success": False, **err, "executed_at": now_iso()}
+        return {"success": False, **err}
 
     if log_type not in VALID_LOG_TYPES:
         return {
             "success": False,
             "error": f"Invalid log_type '{log_type}'. Must be one of: {sorted(VALID_LOG_TYPES)}",
-            "executed_at": now_iso(),
         }
 
     if site:
         err = validate_site(site)
         if err:
             audit_log("get_logs", _ip, False, {"site": site, "reason": "invalid_site"})
-            return {"success": False, **err, "executed_at": now_iso()}
+            return {"success": False, **err}
 
     # Clamp lines
     cfg = get_config()
-    lines = min(int(lines), cfg.security.max_log_lines)
+    try:
+        lines = int(lines)
+    except (TypeError, ValueError):
+        lines = 50
+    lines = max(1, min(lines, cfg.security.max_log_lines))
 
     bc = cfg.get_bench(bench_id)
     log_path, path_err = _resolve_log_path(bc.path, log_type, site)
 
     if path_err:
-        return {"success": False, "error": path_err, "executed_at": now_iso()}
+        return {
+            "success": False,
+            "bench_id": bench_id,
+            "site": site,
+            "log_type": log_type,
+            "error": path_err,
+        }
 
     if not os.path.isfile(log_path):
         return {
@@ -165,7 +174,6 @@ def get_logs(
                 "The log file doesn't exist yet — it's created when the site first runs. "
                 "Try starting the bench: bench start"
             ),
-            "executed_at": now_iso(),
         }
 
     # --- Read tail ---
@@ -189,7 +197,6 @@ def get_logs(
                 "success": False,
                 "error": f"Could not read log file: {e2}",
                 "log_file": log_path,
-                "executed_at": now_iso(),
             }
 
     # --- Filter by time ---
@@ -243,5 +250,4 @@ def get_logs(
         "filter_text": filter_text or None,
         "since_minutes": since_minutes or None,
         "logs": classified,
-        "executed_at": now_iso(),
     }

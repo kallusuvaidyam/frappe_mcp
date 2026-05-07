@@ -35,6 +35,8 @@ class SiteCredentials:
     api_key: str
     api_secret: str
     port: int
+    admin_user: str = "Administrator"
+    admin_password: str = ""  # Fill in config.json for browser auto-login
 
 
 @dataclass
@@ -51,7 +53,15 @@ class ServerConfig:
     port: int = 8000
     host: str = "0.0.0.0"
     log_file: str = "mcp_audit.log"
-    session_password: str = ""
+
+
+@dataclass
+class EmailOTPConfig:
+    smtp_host: str = "smtp.gmail.com"
+    smtp_port: int = 587
+    sender_email: str = ""
+    sender_password: str = ""
+    receiver_email: str = ""
 
 
 class Config:
@@ -87,6 +97,8 @@ class Config:
                 api_key=creds.get("api_key", ""),
                 api_secret=creds.get("api_secret", ""),
                 port=int(creds.get("port", 8000)),
+                admin_user=creds.get("admin_user", "Administrator"),
+                admin_password=creds.get("admin_password", ""),
             )
 
         # Security
@@ -111,7 +123,16 @@ class Config:
             port=int(srv.get("port", 8000)),
             host=srv.get("host", "0.0.0.0"),
             log_file=srv.get("log_file", "mcp_audit.log"),
-            session_password=srv.get("session_password", ""),
+        )
+
+        # Email OTP
+        em = data.get("email_otp", {})
+        self.email_otp = EmailOTPConfig(
+            smtp_host=em.get("smtp_host", "smtp.gmail.com"),
+            smtp_port=int(em.get("smtp_port", 587)),
+            sender_email=em.get("sender_email", ""),
+            sender_password=em.get("sender_password", ""),
+            receiver_email=em.get("receiver_email", ""),
         )
 
     def get_bench(self, bench_id: str) -> BenchConfig:

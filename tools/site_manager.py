@@ -147,7 +147,7 @@ def list_sites(
         err = validate_bench_id(bench_id)
         if err:
             audit_log("list_sites", _ip, False, {"bench_id": bench_id, "reason": "invalid_bench_id"})
-            return {"success": False, **err, "executed_at": now_iso()}
+            return {"success": False, **err}
         bench_ids = [bench_id]
     else:
         bench_ids = cfg.bench_ids()
@@ -157,7 +157,7 @@ def list_sites(
         err = validate_site(site)
         if err:
             audit_log("list_sites", _ip, False, {"site": site, "reason": "invalid_site"})
-            return {"success": False, **err, "executed_at": now_iso()}
+            return {"success": False, **err}
 
     benches_result = []
     total_sites = 0
@@ -204,7 +204,6 @@ def list_sites(
         "total_benches": len(benches_result),
         "total_sites": total_sites,
         "benches": benches_result,
-        "executed_at": now_iso(),
     }
 
 

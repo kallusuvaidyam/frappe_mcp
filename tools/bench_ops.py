@@ -160,7 +160,7 @@ def bench_restart(
     err = validate_bench_id(bench_id)
     if err:
         audit_log("bench_restart", _ip, False, {"bench_id": bench_id, "reason": "invalid_bench_id"})
-        return {"success": False, **err, "executed_at": now_iso()}
+        return {"success": False, **err}
 
     valid_targets = {"all", "web", "worker", "scheduler"}
     if target not in valid_targets:
@@ -168,14 +168,13 @@ def bench_restart(
         return {
             "success": False,
             "error": f"Invalid target '{target}'. Must be one of: {sorted(valid_targets)}",
-            "executed_at": now_iso(),
         }
 
     # Ensure Docker container is running before issuing bench commands
     docker_err = ensure_bench_running(bench_id)
     if docker_err:
         audit_log("bench_restart", _ip, False, {"bench_id": bench_id, "reason": "docker_not_running"})
-        return {"success": False, **docker_err, "executed_at": now_iso()}
+        return {"success": False, **docker_err}
 
     cfg = get_config()
     bc = cfg.get_bench(bench_id)
@@ -188,7 +187,7 @@ def bench_restart(
     block_err = validate_bench_command(cmd)
     if block_err:
         audit_log("bench_restart", _ip, False, {"bench_id": bench_id, "reason": "blocked_command"})
-        return {"success": False, **block_err, "executed_at": now_iso()}
+        return {"success": False, **block_err}
 
     # --- Execute ---
     try:
@@ -213,7 +212,6 @@ def bench_restart(
             "output": result.stdout.strip() or None,
             "error": result.stderr.strip() if not success else None,
             "return_code": result.returncode,
-            "executed_at": now_iso(),
         }
     except subprocess.TimeoutExpired:
         audit_log("bench_restart", _ip, False, {"bench_id": bench_id, "reason": "timeout"})
@@ -224,7 +222,6 @@ def bench_restart(
             "target": target,
             "error": "Command timed out after 60 seconds. The bench may be unresponsive.",
             "hint": f"Try running manually: cd {bc.path} && {bc.bench_cmd} restart",
-            "executed_at": now_iso(),
         }
     except FileNotFoundError:
         audit_log("bench_restart", _ip, False, {"bench_id": bench_id, "reason": "bench_cmd_not_found"})
@@ -238,7 +235,6 @@ def bench_restart(
                 "Check config.json → benches[].bench_cmd. "
                 "Use the full path e.g. /home/user/frappe-bench/env/bin/bench"
             ),
-            "executed_at": now_iso(),
         }
     except Exception as e:
         audit_log("bench_restart", _ip, False, {"bench_id": bench_id, "reason": str(type(e).__name__)})
@@ -246,7 +242,6 @@ def bench_restart(
             "success": False,
             "bench_id": bench_id,
             "error": f"Unexpected error: {e}",
-            "executed_at": now_iso(),
         }
 
 
@@ -267,13 +262,13 @@ def bench_start(bench_id: str, _ip: str = "unknown") -> dict:
     err = validate_bench_id(bench_id)
     if err:
         audit_log("bench_start", _ip, False, {"bench_id": bench_id, "reason": "invalid_bench_id"})
-        return {"success": False, **err, "executed_at": now_iso()}
+        return {"success": False, **err}
 
     # Ensure container is running first
     docker_err = ensure_bench_running(bench_id)
     if docker_err:
         audit_log("bench_start", _ip, False, {"bench_id": bench_id, "reason": "docker_not_running"})
-        return {"success": False, **docker_err, "executed_at": now_iso()}
+        return {"success": False, **docker_err}
 
     cfg = get_config()
     bc = cfg.get_bench(bench_id)
@@ -283,7 +278,6 @@ def bench_start(bench_id: str, _ip: str = "unknown") -> dict:
         return {
             "success": False,
             "error": "bench_start only works for Docker-based benches.",
-            "executed_at": now_iso(),
         }
 
     # Extract the working directory from bench_cmd (-w flag)
@@ -334,7 +328,6 @@ def bench_start(bench_id: str, _ip: str = "unknown") -> dict:
                 "message": "bench start background mein chal raha hai.",
                 "note": "Server ready hone mein 20-40 seconds lag sakte hain.",
                 "log_file": f"docker exec {container} cat {log_file}",
-                "executed_at": now_iso(),
             }
         else:
             err_msg = result.stderr.strip() or result.stdout.strip() or "Unknown error"
@@ -344,7 +337,6 @@ def bench_start(bench_id: str, _ip: str = "unknown") -> dict:
                 "bench_id": bench_id,
                 "error": err_msg,
                 "hint": f"Manually try: docker exec -w {workdir} {container} bench start",
-                "executed_at": now_iso(),
             }
 
     except subprocess.TimeoutExpired:
@@ -353,13 +345,11 @@ def bench_start(bench_id: str, _ip: str = "unknown") -> dict:
             "success": False,
             "bench_id": bench_id,
             "error": "docker exec timed out after 20s.",
-            "executed_at": now_iso(),
         }
     except FileNotFoundError:
         return {
             "success": False,
             "error": "docker command not found on host.",
-            "executed_at": now_iso(),
         }
     except Exception as e:
         audit_log("bench_start", _ip, False, {"bench_id": bench_id, "reason": str(type(e).__name__)})
@@ -367,7 +357,6 @@ def bench_start(bench_id: str, _ip: str = "unknown") -> dict:
             "success": False,
             "bench_id": bench_id,
             "error": f"Unexpected error: {e}",
-            "executed_at": now_iso(),
         }
 
 
@@ -393,12 +382,12 @@ def bench_migrate(
     err = validate_bench_id(bench_id)
     if err:
         audit_log("bench_migrate", _ip, False, {"bench_id": bench_id, "reason": "invalid_bench_id"})
-        return {"success": False, **err, "executed_at": now_iso()}
+        return {"success": False, **err}
 
     docker_err = ensure_bench_running(bench_id)
     if docker_err:
         audit_log("bench_migrate", _ip, False, {"bench_id": bench_id, "reason": "docker_not_running"})
-        return {"success": False, **docker_err, "executed_at": now_iso()}
+        return {"success": False, **docker_err}
 
     cfg = get_config()
     bc = cfg.get_bench(bench_id)
@@ -430,7 +419,6 @@ def bench_migrate(
             "output": result.stdout.strip() or None,
             "error": result.stderr.strip() if not success else None,
             "return_code": result.returncode,
-            "executed_at": now_iso(),
         }
     except subprocess.TimeoutExpired:
         audit_log("bench_migrate", _ip, False, {"bench_id": bench_id, "reason": "timeout"})
@@ -440,11 +428,9 @@ def bench_migrate(
             "site": site,
             "error": "Migration timed out after 5 minutes. Site may still be migrating in background.",
             "hint": f"Check logs: bench --site {site} doctor",
-            "executed_at": now_iso(),
         }
     except Exception as e:
         audit_log("bench_migrate", _ip, False, {"bench_id": bench_id, "reason": str(type(e).__name__)})
-        return {"success": False, "bench_id": bench_id, "site": site, "error": str(e), "executed_at": now_iso()}
 
 
 # ---------------------------------------------------------------------------
@@ -468,12 +454,12 @@ def bench_backup(
     err = validate_bench_id(bench_id)
     if err:
         audit_log("bench_backup", _ip, False, {"bench_id": bench_id, "reason": "invalid_bench_id"})
-        return {"success": False, **err, "executed_at": now_iso()}
+        return {"success": False, **err}
 
     docker_err = ensure_bench_running(bench_id)
     if docker_err:
         audit_log("bench_backup", _ip, False, {"bench_id": bench_id, "reason": "docker_not_running"})
-        return {"success": False, **docker_err, "executed_at": now_iso()}
+        return {"success": False, **docker_err}
 
     cfg = get_config()
     bc = cfg.get_bench(bench_id)
@@ -516,7 +502,6 @@ def bench_backup(
             "backup_file": backup_file,
             "output": result.stdout.strip() or None,
             "error": result.stderr.strip() if not success else None,
-            "executed_at": now_iso(),
         }
     except subprocess.TimeoutExpired:
         audit_log("bench_backup", _ip, False, {"bench_id": bench_id, "reason": "timeout"})
@@ -525,11 +510,70 @@ def bench_backup(
             "bench_id": bench_id,
             "site": site,
             "error": "Backup timed out after 3 minutes.",
-            "executed_at": now_iso(),
         }
     except Exception as e:
         audit_log("bench_backup", _ip, False, {"bench_id": bench_id, "reason": str(type(e).__name__)})
-        return {"success": False, "bench_id": bench_id, "site": site, "error": str(e), "executed_at": now_iso()}
+
+
+def bench_build(
+    bench_id: str,
+    app: str = "",
+    _ip: str = "unknown",
+) -> dict:
+    """
+    Run 'bench build' to compile JS/CSS assets after editing frontend files.
+    app: specific app to build (e.g. 'wlp'). Leave empty to build all apps.
+    Takes 30-120 seconds depending on app size.
+    """
+    err = validate_bench_id(bench_id)
+    if err:
+        audit_log("bench_build", _ip, False, {"bench_id": bench_id, "reason": "invalid_bench_id"})
+        return {"success": False, **err}
+
+    docker_err = ensure_bench_running(bench_id)
+    if docker_err:
+        audit_log("bench_build", _ip, False, {"bench_id": bench_id, "reason": "docker_not_running"})
+        return {"success": False, **docker_err}
+
+    cfg = get_config()
+    bc = cfg.benches[bench_id]
+
+    subargs = ["build"]
+    if app:
+        subargs += ["--app", app]
+
+    cmd = _build_bench_cmd(bc, subargs)
+    audit_log("bench_build", _ip, True, {"bench_id": bench_id, "app": app or "all"})
+
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+        success = result.returncode == 0
+        audit_log("bench_build", _ip, success, {
+            "bench_id": bench_id, "app": app or "all", "rc": result.returncode
+        })
+
+        out = (result.stdout or "")[-2000:]
+        err_out = (result.stderr or "")[-1000:]
+
+        if success:
+            return {
+                "success": True,
+                "bench_id": bench_id,
+                "app": app or "all",
+                "message": f"Build complete{' — ' + app if app else ''}. Changes are live.",
+                "output": out,
+            }
+        return {
+            "success": False,
+            "bench_id": bench_id,
+            "error": f"Build failed (exit {result.returncode})",
+            "output": out,
+            "stderr": err_out,
+        }
+    except subprocess.TimeoutExpired:
+        return {"success": False, "bench_id": bench_id, "error": "Build timed out after 5 minutes."}
+    except Exception as e:
+        return {"success": False, "bench_id": bench_id, "error": str(e)}
 
 
 def bench_new_site(bench_id: str, site_name: str, install_apps: Optional[list] = None) -> dict:

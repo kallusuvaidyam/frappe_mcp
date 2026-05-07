@@ -43,18 +43,32 @@ def bench_execute(
     err = validate_bench_id(bench_id)
     if err:
         audit_log("bench_execute", _ip, False, {"bench_id": bench_id, "reason": "invalid_bench_id"})
-        return {"success": False, **err, "executed_at": now_iso()}
+        return {"success": False, **err}
 
     err = validate_site(site)
     if err:
         audit_log("bench_execute", _ip, False, {"site": site, "reason": "invalid_site"})
-        return {"success": False, **err, "executed_at": now_iso()}
+        return {"success": False, **err}
 
     if not expression or not isinstance(expression, str):
-        return {"success": False, "error": "expression is required.", "executed_at": now_iso()}
+        audit_log("bench_execute", _ip, False, {"bench_id": bench_id, "site": site, "reason": "invalid_expression"})
+        return {
+            "success": False,
+            "bench_id": bench_id,
+            "site": site,
+            "expression": expression,
+            "error": "Invalid expression. Provide a non-empty Python expression string.",
+            "blocked": False,
+            "block_reason": None,
+            "warning": None,
+        }
 
     # Clamp timeout
-    timeout = min(int(timeout), 120)
+    try:
+        timeout = int(timeout)
+    except (TypeError, ValueError):
+        timeout = 30
+    timeout = max(1, min(timeout, 120))
 
     # --- Security scan ---
     scan = scan_expression(expression)
@@ -72,7 +86,6 @@ def bench_execute(
             "block_reason": scan["block_reason"],
             "warning": None,
             "result": None,
-            "executed_at": now_iso(),
         }
 
     warning = scan.get("warning")
@@ -95,7 +108,6 @@ def bench_execute(
                 "Aage badhne ke liye confirmed=True ke saath dobara call karo."
             ),
             "blocked": False,
-            "executed_at": now_iso(),
         }
 
     # Ensure Docker container is running before executing
@@ -105,7 +117,6 @@ def bench_execute(
         return {
             "success": False, **docker_err,
             "blocked": False, "block_reason": None, "warning": warning,
-            "executed_at": now_iso(),
         }
 
     cfg = get_config()
@@ -167,7 +178,6 @@ def bench_execute(
             "blocked": False,
             "block_reason": None,
             "warning": warning,
-            "executed_at": now_iso(),
         }
 
     except subprocess.TimeoutExpired:
@@ -184,7 +194,6 @@ def bench_execute(
             "blocked": False,
             "block_reason": None,
             "warning": warning,
-            "executed_at": now_iso(),
         }
     except FileNotFoundError:
         audit_log("bench_execute", _ip, False, {"bench_id": bench_id, "reason": "bench_cmd_not_found"})
@@ -196,7 +205,6 @@ def bench_execute(
             "blocked": False,
             "block_reason": None,
             "warning": warning,
-            "executed_at": now_iso(),
         }
     except Exception as e:
         audit_log("bench_execute", _ip, False, {"bench_id": bench_id, "reason": str(type(e).__name__)})
@@ -207,7 +215,6 @@ def bench_execute(
             "blocked": False,
             "block_reason": None,
             "warning": warning,
-            "executed_at": now_iso(),
         }
 
 
