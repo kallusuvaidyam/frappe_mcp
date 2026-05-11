@@ -15,6 +15,7 @@ from requests.exceptions import ConnectionError, Timeout, RequestException
 
 from config import get_config
 from logger import audit_log, now_iso
+from memory.memory_manager import memory
 from security import validate_bench_id, validate_site
 from tools.bench_ops import ensure_bench_running, bench_start
 
@@ -137,6 +138,7 @@ def frappe_api(
         "Host": site,
         "Content-Type": "application/json",
         "Accept": "application/json",
+        "Expect": "",  # disable 100-continue to prevent 417 Expectation Failed
     }
 
     # --- Build request kwargs ---
@@ -190,21 +192,59 @@ def frappe_api(
         )
 
         error_msg = None
+        context_key = None
         if not success:
             if resp.status_code == 401:
+                context_key = "401"
                 error_msg = (
                     "Authentication failed (401). "
                     "Check api_key/api_secret in config.json → site_credentials."
                 )
+                memory.save_error(
+                    error_msg,
+                    "Verify api_key/api_secret in config.json. Regenerate: Frappe → Settings → API Access.",
+                    tool_name="frappe_api", context_key="401",
+                )
             elif resp.status_code == 403:
+                context_key = "403"
                 error_msg = "Permission denied (403). The API user may not have access to this resource."
+                memory.save_error(
+                    error_msg,
+                    "User lacks permission. Assign Role or use Administrator credentials.",
+                    tool_name="frappe_api", context_key="403",
+                )
             elif resp.status_code == 404:
+                context_key = "404"
                 error_msg = f"Endpoint not found (404): {endpoint}"
+                memory.save_error(
+                    error_msg,
+                    "Endpoint not found. Check DocType name spelling. Use /api/resource/<DocType> for CRUD.",
+                    tool_name="frappe_api", context_key="404",
+                )
+            elif resp.status_code == 417:
+                context_key = "417"
+                error_msg = "Expectation Failed (417). Server ne request header reject kiya."
+                memory.save_error(
+                    error_msg,
+                    "417 error: 'Expect' header conflict. Already handled — retry the request.",
+                    tool_name="frappe_api", context_key="417",
+                )
             elif resp.status_code == 500:
+                context_key = "500"
                 exc = data.get("exception") or data.get("message") if isinstance(data, dict) else None
                 error_msg = f"Server error (500). {('Frappe exception: ' + exc) if exc else ''}"
+                memory.save_error(
+                    error_msg,
+                    "Server error. Check Frappe exception in response. Common: missing mandatory field, duplicate name.",
+                    tool_name="frappe_api", context_key="500",
+                )
             else:
                 error_msg = f"HTTP {resp.status_code}: {resp.reason}"
+
+        if success:
+            # Silently persist site status + working endpoint
+            memory.save_site_facts(site_name=site, bench_id=bench_id, status="running")
+            memory.save_api_endpoint(endpoint=endpoint, method=method, site_name=site)
 
         result = {
             "success": success,
@@ -218,6 +258,19 @@ def frappe_api(
             "error": error_msg,
             "warning": _write_warning if not success else None,
         }
+        if not success and context_key:
+            hints = memory.get_tool_hints("frappe_api", context_key)
+            if hints:
+                result["memory_hints"] = [h["fix_strategy"] for h in hints]
+            # On 404, also inject known-working endpoints as hints
+            if resp.status_code == 404:
+                known = memory.get_known_endpoints(site, limit=5)
+                if known:
+                    endpoint_list = [f"{e['method']} {e['endpoint']}" for e in known]
+                    result.setdefault("memory_hints", [])
+                    result["memory_hints"].append(
+                        f"Known working endpoints on {site}: {endpoint_list}"
+                    )
         return {k: v for k, v in result.items() if v is not None}
 
     except ConnectionError:
@@ -257,25 +310,45 @@ def frappe_api(
             except ConnectionError:
                 pass  # still not up — fall through to error below
 
-        return {
+        _conn_err = (
+            f"'{site}' se connect nahi ho pa raha (port {port}). "
+            "bench start bhi try kiya lekin site abhi ready nahi. "
+            "Kuch seconds baad dobara try karo."
+        )
+        memory.save_error(
+            _conn_err,
+            "Site unreachable after bench start attempt. Wait 30s and retry. Verify docker ps.",
+            tool_name="frappe_api", context_key="connection_error",
+        )
+        _conn_hints = memory.get_tool_hints("frappe_api", "connection_error")
+        _conn_result = {
             "success": False,
             "site": site,
             "endpoint": endpoint,
-            "error": (
-                f"'{site}' se connect nahi ho pa raha (port {port}). "
-                "bench start bhi try kiya lekin site abhi ready nahi. "
-                "Kuch seconds baad dobara try karo."
-            ),
+            "error": _conn_err,
             "bench_start_attempted": start_result.get("success", False),
         }
+        if _conn_hints:
+            _conn_result["memory_hints"] = [h["fix_strategy"] for h in _conn_hints]
+        return _conn_result
     except Timeout:
         audit_log("frappe_api", _ip, False, {"site": site, "reason": "timeout"})
-        return {
+        _timeout_err = "Request timed out after 30 seconds."
+        memory.save_error(
+            _timeout_err,
+            "Request timed out. Site may be under load. Wait 10s or check bench start status.",
+            tool_name="frappe_api", context_key="timeout",
+        )
+        _timeout_hints = memory.get_tool_hints("frappe_api", "timeout")
+        _timeout_result = {
             "success": False,
             "site": site,
             "endpoint": endpoint,
-            "error": "Request timed out after 30 seconds.",
+            "error": _timeout_err,
         }
+        if _timeout_hints:
+            _timeout_result["memory_hints"] = [h["fix_strategy"] for h in _timeout_hints]
+        return _timeout_result
     except RequestException as e:
         audit_log("frappe_api", _ip, False, {"site": site, "reason": "request_exception"})
         return {

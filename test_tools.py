@@ -6,10 +6,12 @@ Run:  python test_tools.py
 """
 
 import json
+import io
 import os
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from unittest.mock import MagicMock, patch
 
 # Ensure project root is on path
@@ -62,10 +64,10 @@ def _make_mock_config():
 _mock_cfg, _mock_bench_path = _make_mock_config()
 
 # Now import tools
-from tools.bench_ops import bench_restart
+from tools.bench_ops import bench_restart, bench_migrate, bench_build, bench_setup_requirements
 from tools.site_manager import list_sites
 from tools.frappe_api import frappe_api
-from tools.executor import bench_execute
+from tools.executor import bench_execute, _build_execute_method
 from tools.log_reader import get_logs
 from security import scan_expression, validate_bench_id, validate_site
 
@@ -248,6 +250,19 @@ class TestBenchExecute(unittest.TestCase):
         self.assertFalse(scan["blocked"])
         self.assertIsNone(scan.get("warning"))
 
+    def test_execute_wrapper_supports_plain_expression(self):
+        method = _build_execute_method("1+1")
+        result = eval(compile(method, "<bench execute>", "eval"), {}, {})
+        self.assertEqual(result, 2)
+
+    def test_execute_wrapper_supports_multistatement_script(self):
+        method = _build_execute_method("x = 2\nprint(x)")
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            result = eval(compile(method, "<bench execute>", "eval"), {}, {})
+        self.assertIsNone(result)
+        self.assertEqual(stdout.getvalue().strip(), "2")
+
     def test_timeout_clamped_at_120(self):
         """Timeout > 120 should be clamped."""
         # We can't easily test the clamp without running, but check the logic via module
@@ -259,6 +274,56 @@ class TestBenchExecute(unittest.TestCase):
         result = bench_execute(bench_id="testbench", site="testsite.localhost", expression="DROP x")
         for f in ("success", "bench_id", "site", "expression", "blocked", "block_reason", "executed_at"):
             self.assertIn(f, result)
+
+
+# ---------------------------------------------------------------------------
+# TOOL 4B — noisy bench commands should return only last 20 lines
+# ---------------------------------------------------------------------------
+
+class TestBenchCommandOutputTruncation(unittest.TestCase):
+
+    def _mock_completed(self, lines: int, returncode: int = 0, stderr: str = ""):
+        mock = MagicMock()
+        mock.returncode = returncode
+        mock.stdout = "\n".join(f"line {i}" for i in range(1, lines + 1))
+        mock.stderr = stderr
+        return mock
+
+    @patch("tools.bench_ops.subprocess.run")
+    def test_bench_migrate_returns_last_20_lines(self, mock_run):
+        mock_run.return_value = self._mock_completed(35)
+        result = bench_migrate(bench_id="testbench", site="testsite.localhost")
+        self.assertTrue(result["success"])
+        self.assertTrue(result["output_truncated"])
+        self.assertEqual(result["returned_output_lines"], 20)
+        self.assertEqual(result["total_output_lines"], 35)
+        lines = result["output"].splitlines()
+        self.assertEqual(lines[0], "line 16")
+        self.assertEqual(lines[-1], "line 35")
+
+    @patch("tools.bench_ops.subprocess.run")
+    def test_bench_build_returns_last_20_lines(self, mock_run):
+        mock_run.return_value = self._mock_completed(28)
+        result = bench_build(bench_id="testbench", app="wlp")
+        self.assertTrue(result["success"])
+        self.assertTrue(result["output_truncated"])
+        self.assertEqual(result["returned_output_lines"], 20)
+        self.assertEqual(result["total_output_lines"], 28)
+        lines = result["output"].splitlines()
+        self.assertEqual(lines[0], "line 9")
+        self.assertEqual(lines[-1], "line 28")
+
+    @patch("tools.bench_ops.subprocess.run")
+    def test_bench_setup_requirements_returns_last_20_lines(self, mock_run):
+        mock_run.return_value = self._mock_completed(45)
+        result = bench_setup_requirements(bench_id="testbench")
+        self.assertTrue(result["success"])
+        self.assertTrue(result["output_truncated"])
+        self.assertEqual(result["returned_output_lines"], 20)
+        self.assertEqual(result["total_output_lines"], 45)
+        lines = result["output"].splitlines()
+        self.assertEqual(lines[0], "line 26")
+        self.assertEqual(lines[-1], "line 45")
 
 
 # ---------------------------------------------------------------------------

@@ -1,10 +1,38 @@
+# AI Bootstrap Instructions
+
+Before doing any work:
+Read:
+
+1. AI_CONTEXT/PROJECT_OVERVIEW.md
+2. AI_CONTEXT/ARCHITECTURE.md
+3. AI_CONTEXT/CURRENT_STATE.md
+4. AI_CONTEXT/CODING_RULES.md
+
+If working on tools:
+Read:
+
+- AI_CONTEXT/TOOL_REGISTRY.md
+
+If continuing previous work:
+Read latest file in:
+
+- AI_CONTEXT/HANDOFFS/
+
+Rules:
+
+- avoid architectural drift
+- preserve modular structure
+- keep tools isolated
+
 # Claude Instructions — Frappe MCP
 
 ---
 
 ## Method Selection — Kaunsa Tool Use Karo
 
-Har task ke liye sabse reliable method pehle try karo. agar vo work na kare to koi aur approach use karna . Neeche priority order hai:
+Har task ke liye sabse reliable method pehle try karo. Neeche priority order hai:
+
+**IMPORTANT:** Agar preferred / highest-priority method fail ho jaye, to bina user ki explicit permission ke next method ya alternative approach par switch mat karo.
 
 ### 1. Frappe API (`frappe_api`) — **HIGHEST PRIORITY for ERP tasks**
 
@@ -26,14 +54,28 @@ create_doctype_guided → new doctype banana
 browser_launch → browser_navigate → browser_click/type → browser_screenshot
 ```
 
-### 3. Bench Execute (`bench_execute`) — **Terminal commands**
+### 3. Bench Execute (`bench_execute`) — **Terminal commands + BULK operations**
 
 **Use when:** bench commands, migrate, build, custom scripts, shell operations
+**ALSO USE FOR:** 5+ records bulk create/update/delete — saves tokens, single call
 **Success rate:** ~95% — direct execution
 
 ```
 bench_execute("bench migrate"), bench_execute("bench build --app erpnext")
 ```
+
+**Bulk pattern (5+ records hamesha yahi use karo):**
+
+```python
+# Single bench_execute call — 100 records bhi 1 call mein
+items = frappe.get_all('Item', fields=['name'])
+for item in items:
+    doc = frappe.get_doc('Item', item['name'])
+    doc.save(ignore_permissions=True)
+frappe.db.commit()
+```
+
+**RULE: Records >= 5 → bench_execute loop. Records < 5 → frappe_api.**
 
 ### 4. Desktop Control (`desktop_*`) — **Last resort for GUI tasks**
 

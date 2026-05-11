@@ -20,7 +20,10 @@ from session import create_session, is_valid, create_otp, verify_otp, otp_pendin
 from mailer import send_otp_email
 
 # Import tools
-from tools.bench_ops import bench_restart, bench_start, bench_migrate, bench_backup, bench_build
+from tools.bench_ops import (
+    bench_restart, bench_start, bench_migrate, bench_backup, bench_build,
+    bench_setup_requirements,
+)
 from tools.file_manager import list_directory, read_file, write_file, delete_file, search_files
 from tools.site_manager import list_sites
 from tools.frappe_api import frappe_api, create_doctype_guided
@@ -445,6 +448,21 @@ def tool_bench_build(session_token: str, bench_id: str, app: str = "") -> dict:
     if sess_err:
         return sess_err
     return bench_build(bench_id=bench_id, app=app, _ip="unknown")
+
+
+@mcp.tool(
+    description=(
+        "Run 'bench setup requirements' after dependency changes. "
+        "Useful after pulling code changes that modify Python or Node requirements. "
+        "Returns only the last 20 output lines to save tokens. "
+        "Requires session_token from verify_session."
+    )
+)
+def tool_bench_setup_requirements(session_token: str, bench_id: str) -> dict:
+    sess_err = _session_guard(session_token)
+    if sess_err:
+        return sess_err
+    return bench_setup_requirements(bench_id=bench_id, _ip="unknown")
 
 
 # ---------------------------------------------------------------------------

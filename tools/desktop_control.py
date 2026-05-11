@@ -12,6 +12,7 @@ import time
 from typing import Optional
 
 from fastmcp.utilities.types import Image
+from memory.memory_manager import memory
 
 try:
     from PIL import Image as PILImage, ImageDraw, ImageFont
@@ -225,6 +226,11 @@ def desktop_screenshot() -> Image | dict:
     except Exception:
         pass
 
+    memory.save_error(
+        "Screenshot failed — all capture methods exhausted.",
+        "Screenshot failed. Install python-xlib: pip install python-xlib. Check DISPLAY env var.",
+        tool_name="desktop_screenshot", context_key="display_error",
+    )
     return {"success": False, "error": "Screenshot failed. Install python3-xlib: pip install python-xlib"}
 
 
@@ -322,7 +328,16 @@ def desktop_open_app(command: str, args: str = "", screenshot: bool = True) -> I
 
         return {"success": True, "command": " ".join(parts), "note": "App launched but screenshot unavailable. Try desktop_screenshot() manually."}
     except FileNotFoundError:
-        return {"success": False, "error": f"'{command}' not found. Check the app name or install it."}
+        memory.save_error(
+            f"App command not found: '{command}'",
+            "App command not found. Check: which <command>. See CLAUDE.md Desktop App Commands table.",
+            tool_name="desktop_open_app", context_key="app_not_found",
+        )
+        _app_hints = memory.get_tool_hints("desktop_open_app", "app_not_found")
+        _app_result = {"success": False, "error": f"'{command}' not found. Check the app name or install it."}
+        if _app_hints:
+            _app_result["memory_hints"] = [h["fix_strategy"] for h in _app_hints]
+        return _app_result
     except Exception as e:
         return {"success": False, "error": str(e)}
 
@@ -410,7 +425,16 @@ def desktop_click(x: int, y: int, button: str = "left") -> Image | dict:
         return {"success": True, "clicked": {"x": x, "y": y, "button": button},
                 "note": "Click done but screenshot unavailable."}
     except Exception as e:
-        return {"success": False, "error": str(e)}
+        memory.save_error(
+            str(e),
+            "XTEST click failed. Run desktop_screenshot() first to verify display is accessible.",
+            tool_name="desktop_click", context_key="xtest_click_error",
+        )
+        _click_hints = memory.get_tool_hints("desktop_click", "xtest_click_error")
+        _click_result = {"success": False, "error": str(e)}
+        if _click_hints:
+            _click_result["memory_hints"] = [h["fix_strategy"] for h in _click_hints]
+        return _click_result
 
 
 # ---------------------------------------------------------------------------
@@ -463,6 +487,11 @@ def desktop_type(text: str, interval: float = 0.03) -> dict:
             time.sleep(interval)
         return {"success": True, "typed": text[:200], "method": "xtest"}
     except Exception as e:
+        memory.save_error(
+            str(e),
+            "Type failed. Click target field first with desktop_click(). Ensure xclip installed for special chars.",
+            tool_name="desktop_type", context_key="xtest_type_error",
+        )
         return {"success": False, "error": str(e)}
 
 
@@ -489,6 +518,11 @@ def desktop_key(keys: str) -> dict:
             time.sleep(0.03)
         return {"success": True, "keys": keys}
     except Exception as e:
+        memory.save_error(
+            str(e),
+            "Key press failed. Valid combos: ctrl+c, alt+tab. Single keys: enter, escape, tab, f5.",
+            tool_name="desktop_key", context_key="xtest_key_error",
+        )
         return {"success": False, "error": str(e)}
 
 

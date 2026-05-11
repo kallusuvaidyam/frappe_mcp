@@ -15,6 +15,7 @@ import requests as http_requests
 
 from config import get_config, BenchConfig
 from logger import audit_log, now_iso
+from memory.memory_manager import memory
 from security import validate_bench_id, validate_site
 from tools.bench_ops import _build_bench_cmd
 
@@ -199,11 +200,24 @@ def list_sites(
 
     audit_log("list_sites", _ip, True, {"bench_count": len(bench_ids), "site_count": total_sites})
 
+    # Save all discovered site facts to persistent memory
+    for bench_entry in benches_result:
+        for site_info in bench_entry["sites"]:
+            if site_info.get("status") != "error":
+                memory.save_site_facts(
+                    site_name=site_info["name"],
+                    bench_id=bench_entry["id"],
+                    port=site_info.get("port"),
+                    installed_apps=site_info.get("installed_apps", []),
+                    status=site_info.get("status", "unknown"),
+                )
+
     return {
         "success": True,
         "total_benches": len(benches_result),
         "total_sites": total_sites,
         "benches": benches_result,
+        "memory_updated": True,
     }
 
 

@@ -9,6 +9,7 @@ from typing import Optional
 
 from config import get_config
 from logger import audit_log
+from memory.memory_manager import memory
 from security import validate_bench_id
 
 MAX_READ_BYTES  = 100 * 1024   # 100 KB
@@ -114,6 +115,11 @@ def read_file(
     """
     target = _resolve(bench_id, rel_path)
     if isinstance(target, dict):
+        memory.save_error(
+            target.get("error", "path_blocked"),
+            "No '..' in paths. Use paths relative to bench root. Example: apps/myapp/myapp/file.py",
+            tool_name="read_file", context_key="path_blocked",
+        )
         return {"success": False, **target}
 
     if not target.exists():
@@ -133,6 +139,11 @@ def read_file(
         if truncated:
             content = content.rsplit("\n", 1)[0]
     except Exception as e:
+        memory.save_error(
+            str(e),
+            "Cannot read file. May be binary or permission issue. Check with list_directory.",
+            tool_name="read_file", context_key="read_error",
+        )
         return {"success": False, "error": f"Cannot read file: {e}"}
 
     audit_log("read_file", _ip, True, {"bench_id": bench_id, "path": rel_path})
@@ -166,16 +177,35 @@ def write_file(
     """
     target = _resolve(bench_id, rel_path)
     if isinstance(target, dict):
+        memory.save_error(
+            target.get("error", "path_blocked"),
+            "No '..' in paths. Use paths relative to bench root. Example: apps/myapp/myapp/file.py",
+            tool_name="write_file", context_key="path_blocked",
+        )
         return {"success": False, **target}
 
     if target.suffix.lower() not in ALLOWED_WRITE_EXTENSIONS:
-        return {
+        memory.save_error(
+            f"Extension '{target.suffix}' not allowed for writing.",
+            "Allowed extensions: .py .js .ts .json .html .css. Binary files cannot be written.",
+            tool_name="write_file", context_key="ext_blocked",
+        )
+        _ext_hints = memory.get_tool_hints("write_file", "ext_blocked")
+        _ext_result = {
             "success": False,
             "error": f"Extension '{target.suffix}' not allowed for writing.",
             "allowed": sorted(ALLOWED_WRITE_EXTENSIONS),
         }
+        if _ext_hints:
+            _ext_result["memory_hints"] = [h["fix_strategy"] for h in _ext_hints]
+        return _ext_result
 
     if target.name in BLOCKED_FILENAMES:
+        memory.save_error(
+            f"Protected file: {target.name}",
+            "site_config.json and .env are protected. Read-only for security.",
+            tool_name="write_file", context_key="protected_file",
+        )
         return {"success": False, "error": f"'{target.name}' is protected and cannot be modified."}
 
     encoded = content.encode("utf-8")
@@ -198,6 +228,11 @@ def write_file(
     try:
         target.write_text(content, encoding="utf-8")
     except Exception as e:
+        memory.save_error(
+            str(e),
+            "Cannot write. Check disk space and Docker container file permissions.",
+            tool_name="write_file", context_key="write_error",
+        )
         return {"success": False, "error": f"Cannot write file: {e}"}
 
     audit_log("write_file", _ip, True, {"bench_id": bench_id, "path": rel_path, "action": "updated" if existed else "created"})
